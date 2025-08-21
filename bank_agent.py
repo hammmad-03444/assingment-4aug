@@ -31,9 +31,10 @@ class BankOutput(BaseModel):
     reasoning:str
 
 class OutputCheck(BaseModel):
-    is_not_bank_relate:bool
+    is_not_bank_related:bool
     reasoning:str
 
+set_tracing_disabled(disabled=True)
 guadrial_agent=Agent(
     name="Guadrail Agent",
     instructions="You are a guadrial agent you check the user if asking you bank related question ",
@@ -63,7 +64,7 @@ async def is_bank_queries(ctx:RunContextWrapper[My_Output], agent:Agent, final_o
     print("Guardrail LLM result:", result.final_output)  # 👈 Debug output
     return GuardrailFunctionOutput(
         output_info=result.final_output,
-        tripwire_triggered=result.final_output.is_not_bank_relate
+        tripwire_triggered=result.final_output.is_not_bank_related
     )
 
 def check_user(ctx:RunContextWrapper[Account],agent:Agent)->bool:
@@ -78,10 +79,23 @@ def check_user(ctx:RunContextWrapper[Account],agent:Agent)->bool:
 def get_balance(account_no:str)->My_Output:
     return f"The Balance of account is $10000"
 
+# --- Handoff agents (minimum 2 as requested) ---
+loan_agent = Agent(
+    name="Loan Agent",
+    instructions="You are a Loan agent. Provide basic information about loans, eligibility, types, interest, terms, and next steps.",
+)
+
+customer_agent = Agent(
+    name="Customer Agent",
+    instructions="You are the Customer Support agent. Help customers with deposit/withdrawal/refund/authentication questions and politely ask for missing info.",
+)
+
+
 bank_agent=Agent(
     name="Bank Agent",
-    instructions="You are a bank agent. You help customer with their question related to their bank account and balance using the given tool.",
+    instructions="You are a bank agent. Handle balance inquiries, deposits, withdrawals, transfers, refunds. Authenticate user before revealing sensitive details . If unsure, hand off to customer_agent or loan_agent.",
     model=model,
+    handoffs=[loan_agent,customer_agent],
     input_guardrails=[is_user],
     output_guardrails=[is_bank_queries],
     tools=[get_balance],
@@ -91,5 +105,20 @@ bank_agent=Agent(
     
 )
 user_context=Account(name="John",pin=1234)
-result=Runner.run_sync(bank_agent,input="I want to check my account balance my account number is 99999",context=user_context)
-print(result.final_output)
+try:
+    result=Runner.run_sync(bank_agent,input="I want to check my account balance my account number is 99999",context=user_context)
+    print(result.final_output)
+    # print("Agent result:", result.final_output.response)
+except InputGuardrailTripwireTriggered:
+    print("Input guardrail tripped: user input deemed not bank-related.")
+except OutputGuardrailTripwireTriggered:
+    print("Output guardrail tripped: agent produced non-bank or unsafe output.")
+
+    # Example 2: not-bank-related request (should trip input guardrail)
+try:
+    Runner.run_sync(bank_agent, "Help me solve my math homework: 2x + 3 = 11", context=user_context)
+    print("Unexpected: guardrail didn't trip for non-bank input.")
+except InputGuardrailTripwireTriggered:
+    print("Correctly trapped: non-bank input detected by input guardrail.")
+except OutputGuardrailTripwireTriggered:
+    print("Output guardrail tripped (unexpected for this test).")
